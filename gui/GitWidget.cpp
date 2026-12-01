@@ -362,7 +362,7 @@ void GitWidget::handleGitEvent(const RsGitEvent *e)
         else if (e->mCloneStatus.find("Failed") != std::string::npos || e->mCloneStatus.find("failed") != std::string::npos || e->mCloneStatus.find("timed out") != std::string::npos || e->mCloneStatus.find("went down") != std::string::npos) {
             mPendingForkPath.clear();
             // Called from an event handler: never open a modal dialog here.
-            mMainWidget->showNotice(tr("Fork Failed"), QString::fromStdString(e->mCloneStatus));
+            mMainWidget->showNotice(tr("Fork Failed"), QString::fromStdString(e->mCloneStatus), MainWidget::NoticeError);
         }
     }
 
@@ -791,29 +791,45 @@ void GitWidget::onCommitClicked()
 
     GitCommitDialog diag(QString::fromStdString(authorName), QString::fromStdString(authorEmail),
                          ownId, qBranches, QString::fromStdString(currentBranch), this);
-    if (diag.exec() == QDialog::Accepted) {
-        QString msg = diag.getCommitMessage();
-        QString name = diag.getAuthorName();
-        QString email = diag.getAuthorEmail();
-        QString targetBranch = diag.getTargetBranch();
+    if (diag.exec() != QDialog::Accepted) return;
 
-        if (GitManager::commitChanges(localPath.toStdString(), msg.toStdString(),
-                                      name.toStdString(), email.toStdString(),
-                                      targetBranch.toStdString())) {
-            
-            // If the user selected a different branch than they were currently on, checkout that branch!
-            if (!targetBranch.isEmpty() && targetBranch.toStdString() != localCurrentBranch) {
-                GitManager::checkoutBranch(localPath.toStdString(), targetBranch.toStdString());
+    const std::string path = localPath.toStdString();
+    const std::string message = diag.getCommitMessage().toStdString();
+    const std::string name = diag.getAuthorName().toStdString();
+    const std::string email = diag.getAuthorEmail().toStdString();
+    const std::string targetBranch = diag.getTargetBranch().toStdString();
+    ui->mBtnCommit->setEnabled(false);
+
+    // The first commit of a project reads, hashes and stores every file: that can
+    // take minutes, so it runs in the background instead of freezing RetroShare.
+    QPointer<GitWidget> self(this);
+    MainWidget *mainWidget = mMainWidget;
+    mMainWidget->runWithProgress(tr("Committing local changes..."),
+        [path, message, name, email, targetBranch, localCurrentBranch](RetroGitProgress &progress, QString &failure) {
+            {
+                std::lock_guard<std::mutex> lock(progress.mutex);
+                progress.stage = "Adding the changed files";
             }
-
-            QMessageBox::information(this, tr("Commit Successful"), tr("Local changes committed successfully."));
-            refresh();
-            mMainWidget->updateDisplay();
-        } else {
-            QMessageBox::critical(this, tr("Commit Failed"), tr("Failed to commit local changes. Check file permissions or status."));
-        }
-    }
+            if (!GitManager::commitChanges(path, message, name, email, targetBranch)) {
+                failure = QObject::tr("Failed to commit local changes. Check file permissions or status.");
+                return false;
+            }
+            // Committed to another branch than the current one: switch the working folder to it.
+            if (!targetBranch.empty() && targetBranch != localCurrentBranch)
+                GitManager::checkoutBranch(path, targetBranch);
+            return true;
+        },
+        [self, mainWidget](bool ok, const QString &failure) {
+            if (ok)
+                mainWidget->showNotice(QObject::tr("Commit Successful"),
+                    QObject::tr("Local changes committed. Use Push / Publish to share them."), MainWidget::NoticeSuccess);
+            else if (!failure.isEmpty())
+                mainWidget->showNotice(QObject::tr("Commit Failed"), failure, MainWidget::NoticeError);
+            if (self) self->refresh();
+            mainWidget->updateDisplay();
+        });
 }
+
 
 void GitWidget::onPushClicked()
 {

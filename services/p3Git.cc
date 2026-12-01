@@ -49,6 +49,8 @@ void setRetroGitDebugEnabled(bool enabled) { sRetroGitDebugEnabled.store(enabled
 namespace {
 // Offline clones/pulls give up when the packs do not arrive in this time.
 const auto OFFLINE_TIMEOUT = std::chrono::hours(24);
+// How often a clone/pull waiting for the first updates checks the database again.
+const auto WAIT_FOR_UPDATES_INTERVAL = std::chrono::seconds(20);
 // Fire-and-forget tokens still pending after this long are cancelled.
 const auto TOKEN_TIMEOUT = std::chrono::minutes(5);
 
@@ -771,11 +773,21 @@ void p3Git::service_tick()
         runJob([this, pending]() { unpackDownloadedJob(pending); });
 
     // Offline clones/pulls whose packs are all present, or that timed out.
-    std::vector<RsGxsGroupId> ready, timedOut, timedOutPulls;
+    std::vector<RsGxsGroupId> ready, timedOut, timedOutPulls, retryWaiting, noUpdates;
     {
         RS_STACK_MUTEX(mRetroGitMtx);
         for (auto &entry : mPendingOffline) {
             PendingOffline &offline = entry.second;
+            if (offline.waitingForUpdates) {
+                if (now - offline.started > OFFLINE_TIMEOUT) {
+                    noUpdates.push_back(entry.first);
+                } else if (now - offline.lastWaitCheck > WAIT_FOR_UPDATES_INTERVAL) {
+                    offline.lastWaitCheck = now;
+                    offline.waitingForUpdates = false; // set again if still nothing arrived
+                    retryWaiting.push_back(entry.first);
+                }
+                continue;
+            }
             if (offline.preparing || offline.finalizing) continue;
             if (offline.pendingMsgIds.empty()) {
                 offline.finalizing = true;
@@ -786,7 +798,13 @@ void p3Git::service_tick()
         }
         for (const auto &groupId : timedOut) mPendingOffline.erase(groupId);
         for (const auto &groupId : timedOutPulls) mPendingOffline.erase(groupId);
+        for (const auto &groupId : noUpdates) mPendingOffline.erase(groupId);
     }
+    for (const auto &groupId : retryWaiting)
+        runJob([this, groupId]() { startOfflineJob(groupId); });
+    for (const auto &groupId : noUpdates)
+        postCloneStatus(groupId, "Clone failed: no updates of this repository arrived within 24 hours. "
+                        "Check that a friend of yours is subscribed to it, then retry.", false);
     for (const auto &groupId : ready)
         runJob([this, groupId]() { finalizeOfflineJob(groupId); });
     for (const auto &groupId : timedOut)
@@ -1354,8 +1372,21 @@ void p3Git::startOfflineJob(const RsGxsGroupId &groupId)
     }
     std::vector<RsGitUpdate> &updates = messages.updates;
     if (updates.empty()) {
-        abort(label + " failed: no updates of this repository have been received yet. "
-              "They arrive from friends who are subscribed to it; wait a while, then retry.");
+        // Normal right after subscribing: the updates are still on their way from
+        // friends. Wait for them; service_tick() starts this job again.
+        bool firstWait = false;
+        {
+            RS_STACK_MUTEX(mRetroGitMtx);
+            auto it = mPendingOffline.find(groupId);
+            if (it == mPendingOffline.end()) return;
+            firstWait = !it->second.waitPosted;
+            it->second.waitPosted = true;
+            it->second.waitingForUpdates = true;
+            it->second.lastWaitCheck = std::chrono::steady_clock::now();
+        }
+        if (firstWait)
+            postCloneStatus(groupId, label + ": waiting for the updates of this repository. They arrive from "
+                            "friends who are subscribed to it; it starts by itself.", false);
         return;
     }
     std::sort(updates.begin(), updates.end(), [](const RsGitUpdate &a, const RsGitUpdate &b) {
