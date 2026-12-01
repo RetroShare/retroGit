@@ -482,8 +482,7 @@ void GitWidget::onInitializeClicked()
         return;
     }
     setLocalPath(path);
-    QMessageBox::information(this, tr("Repository Initialized"),
-        tr("Add your project files to this folder, then use Commit Changes to create your first commit. After committing, use Push / Publish."));
+    mMainWidget->showNotice(tr("Repository Initialized"), tr("Add your project files to this folder, then use Commit Changes to create your first commit. After committing, use Push / Publish."), MainWidget::NoticeInfo);
 }
 
 void GitWidget::onCloneClicked()
@@ -600,7 +599,7 @@ void GitWidget::onForkClicked()
         if (!queued) {
             mPendingForkPath.clear();
             QMessageBox::critical(this, tr("Fork Failed"), tr("Could not start downloading the original repository. Clone it first and retry."));
-        } else QMessageBox::information(this, tr("Creating Fork"), tr("Downloading the original repository. Keep RetroGit open; your fork will be created when the transfer completes."));
+        } else mMainWidget->showNotice(tr("Creating Fork"), tr("Downloading the original repository. Keep RetroGit open; your fork will be created when the transfer completes."), MainWidget::NoticeInfo);
     }
     refresh();
 }
@@ -727,7 +726,7 @@ void GitWidget::onRebaseClicked()
     std::string error;
     if (GitManager::rebaseBranch(mLocalPath.toStdString(), upstream, current, branch, &error)) {
         refresh();
-        QMessageBox::information(this, tr("Rebase Successful"), tr("Your fork branch was rebased onto the latest upstream branch."));
+        mMainWidget->showNotice(tr("Rebase Successful"), tr("Your fork branch was rebased onto the latest upstream branch."), MainWidget::NoticeSuccess);
     } else QMessageBox::warning(this, tr("Rebase Failed"), QString::fromStdString(error));
 }
 
@@ -867,8 +866,7 @@ void GitWidget::onPushClicked()
         return;
     }
     if (refUpdates.empty()) {
-        QMessageBox::information(this, tr("Nothing to Publish"),
-            tr("Add files and use Commit Changes to create your first commit before publishing."));
+        mMainWidget->showNotice(tr("Nothing to Publish"), tr("Add files and use Commit Changes to create your first commit before publishing."), MainWidget::NoticeInfo);
         return;
     }
     std::vector<std::string> publishedRefs;
@@ -885,7 +883,7 @@ void GitWidget::onPushClicked()
         else allAlreadyPublished = false;
     }
     if (allAlreadyPublished) {
-        QMessageBox::information(this, tr("Already Published"), tr("This commit history has already been published to GXS."));
+        mMainWidget->showNotice(tr("Already Published"), tr("This commit history has already been published to GXS."), MainWidget::NoticeInfo);
         return;
     }
     // Do not rewind published branches when pushing a different local branch.
@@ -961,8 +959,7 @@ void GitWidget::onSnapshotClicked()
     const std::string bareRepoPath = GitManager::getBareRepoPath(groupId.toStdString());
     std::map<std::string, std::string> refs;
     if (!GitManager::isValidRepository(bareRepoPath) || !GitManager::getPublishableRefs(bareRepoPath, refs) || refs.empty()) {
-        QMessageBox::information(this, tr("Nothing to Publish"),
-            tr("This computer has no published state of this repository yet. Use Push / Publish first."));
+        mMainWidget->showNotice(tr("Nothing to Publish"), tr("This computer has no published state of this repository yet. Use Push / Publish first."), MainWidget::NoticeInfo);
         return;
     }
     if (QMessageBox::question(this, tr("Publish Full Snapshot"),
@@ -1081,7 +1078,7 @@ void GitWidget::onCommitTableContextMenu(const QPoint &pos)
                                       tr("Are you sure you want to discard all local uncommitted changes? This action cannot be undone."),
                                       QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
                 if (GitManager::discardLocalChanges(localPath.toStdString())) {
-                    QMessageBox::information(this, tr("Success"), tr("Local uncommitted changes discarded successfully."));
+                    mMainWidget->showNotice(tr("Changes Discarded"), tr("Local uncommitted changes discarded successfully."), MainWidget::NoticeSuccess);
                     refresh();
                     mMainWidget->updateDisplay();
                 } else {

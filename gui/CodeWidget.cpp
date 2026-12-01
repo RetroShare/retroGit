@@ -601,7 +601,7 @@ void CodeWidget::onCreateBranchClicked()
 
         // 3. Create the new branch and switch HEAD to it
         if (GitManager::createBranch(bareRepoPath, newBranchName.toStdString(), sourceBranchName.toStdString())) {
-            QMessageBox::information(this, tr("Success"), tr("Branch '%1' created in your working folder. Commit and publish to share it.").arg(newBranchName));
+            mMainWidget->showNotice(tr("Branch Created"), tr("Branch '%1' created in your working folder. Commit and publish to share it.").arg(newBranchName), MainWidget::NoticeSuccess);
             refresh();
             mMainWidget->refreshGitWidget();
         } else {

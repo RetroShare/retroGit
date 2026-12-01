@@ -1096,7 +1096,7 @@ void MainWidget::logPullAttempt(const QString &groupId, const QString &repoName,
         std::string error;
         if (GitManager::pullRepository(localPath.toStdString(), cached, &error)) {
             refreshCurrentRepo();
-            QMessageBox::information(this, tr("Working Folder Updated"), tr("The current branch is up to date with the locally stored repository."));
+            showNotice(tr("Working Folder Updated"), tr("The current branch is up to date with the locally stored repository."), NoticeSuccess);
         } else QMessageBox::warning(this, tr("Working Folder Not Updated"), QString::fromStdString(error));
         return;
     }
@@ -1217,7 +1217,7 @@ void MainWidget::publishPackFile(const QString &groupId, const QString &packPath
         QFile::remove(packPath);
         uint32_t token;
         if (rsGit && rsGit->publishGitUpdate(token, update))
-            QMessageBox::information(this, tr("Push Successful"), tr("Local commits published to GXS network!"));
+            showNotice(tr("Push Successful"), tr("Local commits published to GXS network!"), NoticeSuccess);
         else
             QMessageBox::critical(this, tr("Push Failed"), tr("The repository update could not be queued for publication."));
         return;
@@ -1227,7 +1227,7 @@ void MainWidget::publishPackFile(const QString &groupId, const QString &packPath
     update.mFiles.push_back(attachment);
     uint32_t token;
     if (rsGit && rsGit->publishGitUpdate(token, update))
-        QMessageBox::information(this, tr("Push Queued"), tr("Repository update queued for publication."));
+        showNotice(tr("Push Queued"), tr("Repository update queued for publication."), NoticeInfo);
     (void)groupId;
 }
 
@@ -1301,7 +1301,7 @@ void MainWidget::hashAndPublishPackfile(const QString &groupId, const std::strin
     update.mFiles.push_back(attachment);
     uint32_t token;
     if (rsGit && rsGit->publishGitUpdate(token, update))
-        QMessageBox::information(this, tr("Push Queued"), tr("Repository update queued for publication."));
+        showNotice(tr("Push Queued"), tr("Repository update queued for publication."), NoticeInfo);
 }
 
 bool MainWidget::publishPullRequestWithPack(RsGitPullRequest &pr, const std::string &pack)
