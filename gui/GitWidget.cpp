@@ -74,6 +74,18 @@ extern RsGit *rsGit;
 extern RsPeers *rsPeers;
 extern RsIdentity *rsIdentity;
 
+namespace {
+// A snapshot needs something published: the serving cache holds exactly that.
+bool hasPublishedState(const QString &groupId)
+{
+    if (groupId.isEmpty()) return false;
+    const std::string bare = GitManager::getBareRepoPath(groupId.toStdString());
+    std::map<std::string, std::string> refs;
+    return GitManager::isValidRepository(bare) && GitManager::getPublishableRefs(bare, refs) && !refs.empty();
+}
+}
+
+
 GitWidget::GitWidget(MainWidget *mainWidget, QWidget *parent)
     : QWidget(parent)
     , ui(new Ui::GitWidget)
@@ -222,7 +234,7 @@ void GitWidget::refresh()
     ui->mBtnFork->setEnabled(mPendingForkPath.isEmpty());
     ui->mBtnPush->setEnabled(isAdmin && isCloned && !mPushInProgress);
     ui->mBtnSnapshot->setVisible(isAdmin);
-    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress);
+    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress && hasPublishedState(mGroupId));
     ui->mBtnPush->setToolTip(tr("Publish local commits to this repository."));
     ui->mBtnInitialize->setVisible(isAdmin && !isCloned);
     ui->mBtnInitialize->setEnabled(isAdmin && !isCloned);
@@ -1523,7 +1535,7 @@ void GitWidget::populateCommitLog(const std::vector<GitLocalChange> *workingChan
 
     ui->mBtnPush->setEnabled(isAdmin && pathExists && !mPushInProgress);
     ui->mBtnSnapshot->setVisible(isAdmin);
-    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress);
+    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress && hasPublishedState(mGroupId));
     ui->mBtnPush->setToolTip(tr("Publish local commits to this repository."));
     ui->mBtnCommit->setEnabled(hasPath && pathExists && isAdmin && hasLocalChanges);
 }
