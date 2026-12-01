@@ -51,6 +51,9 @@ public:
     void clear();
     void refresh();
     QString getLocalPath() const;
+    QString groupId() const { return mGroupId; }
+    /** Same as clicking Sync / Pull. */
+    void pull() { onPullClicked(); }
     /** Last background status of the working folder, if it is for this path. */
     bool cachedLocalChanges(const std::string &path, std::vector<GitLocalChange> &changes) const;
 

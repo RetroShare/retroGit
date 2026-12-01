@@ -119,6 +119,11 @@ private:
         bool isPull = false;
         bool preparing = true;     // the database scan has not finished yet
         bool finalizing = false;   // the working tree is being written
+        // No update of the repository has arrived yet (e.g. right after subscribing):
+        // the job is started again from time to time instead of failing.
+        bool waitingForUpdates = false;
+        bool waitPosted = false;   // the "waiting" status was shown
+        std::chrono::steady_clock::time_point lastWaitCheck;
         std::set<RsGxsMessageId> pendingMsgIds;
         // Every unprocessed update in publish order, re-applied at the end so
         // packs that completed out of order still update the branches.

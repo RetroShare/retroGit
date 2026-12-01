@@ -74,6 +74,18 @@ extern RsGit *rsGit;
 extern RsPeers *rsPeers;
 extern RsIdentity *rsIdentity;
 
+namespace {
+// A snapshot needs something published: the serving cache holds exactly that.
+bool hasPublishedState(const QString &groupId)
+{
+    if (groupId.isEmpty()) return false;
+    const std::string bare = GitManager::getBareRepoPath(groupId.toStdString());
+    std::map<std::string, std::string> refs;
+    return GitManager::isValidRepository(bare) && GitManager::getPublishableRefs(bare, refs) && !refs.empty();
+}
+}
+
+
 GitWidget::GitWidget(MainWidget *mainWidget, QWidget *parent)
     : QWidget(parent)
     , ui(new Ui::GitWidget)
@@ -222,7 +234,7 @@ void GitWidget::refresh()
     ui->mBtnFork->setEnabled(mPendingForkPath.isEmpty());
     ui->mBtnPush->setEnabled(isAdmin && isCloned && !mPushInProgress);
     ui->mBtnSnapshot->setVisible(isAdmin);
-    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress);
+    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress && hasPublishedState(mGroupId));
     ui->mBtnPush->setToolTip(tr("Publish local commits to this repository."));
     ui->mBtnInitialize->setVisible(isAdmin && !isCloned);
     ui->mBtnInitialize->setEnabled(isAdmin && !isCloned);
@@ -362,7 +374,7 @@ void GitWidget::handleGitEvent(const RsGitEvent *e)
         else if (e->mCloneStatus.find("Failed") != std::string::npos || e->mCloneStatus.find("failed") != std::string::npos || e->mCloneStatus.find("timed out") != std::string::npos || e->mCloneStatus.find("went down") != std::string::npos) {
             mPendingForkPath.clear();
             // Called from an event handler: never open a modal dialog here.
-            mMainWidget->showNotice(tr("Fork Failed"), QString::fromStdString(e->mCloneStatus));
+            mMainWidget->showNotice(tr("Fork Failed"), QString::fromStdString(e->mCloneStatus), MainWidget::NoticeError);
         }
     }
 
@@ -482,8 +494,7 @@ void GitWidget::onInitializeClicked()
         return;
     }
     setLocalPath(path);
-    QMessageBox::information(this, tr("Repository Initialized"),
-        tr("Add your project files to this folder, then use Commit Changes to create your first commit. After committing, use Push / Publish."));
+    mMainWidget->showNotice(tr("Repository Initialized"), tr("Add your project files to this folder, then use Commit Changes to create your first commit. After committing, use Push / Publish."), MainWidget::NoticeInfo);
 }
 
 void GitWidget::onCloneClicked()
@@ -600,7 +611,7 @@ void GitWidget::onForkClicked()
         if (!queued) {
             mPendingForkPath.clear();
             QMessageBox::critical(this, tr("Fork Failed"), tr("Could not start downloading the original repository. Clone it first and retry."));
-        } else QMessageBox::information(this, tr("Creating Fork"), tr("Downloading the original repository. Keep RetroGit open; your fork will be created when the transfer completes."));
+        } else mMainWidget->showNotice(tr("Creating Fork"), tr("Downloading the original repository. Keep RetroGit open; your fork will be created when the transfer completes."), MainWidget::NoticeInfo);
     }
     refresh();
 }
@@ -727,7 +738,7 @@ void GitWidget::onRebaseClicked()
     std::string error;
     if (GitManager::rebaseBranch(mLocalPath.toStdString(), upstream, current, branch, &error)) {
         refresh();
-        QMessageBox::information(this, tr("Rebase Successful"), tr("Your fork branch was rebased onto the latest upstream branch."));
+        mMainWidget->showNotice(tr("Rebase Successful"), tr("Your fork branch was rebased onto the latest upstream branch."), MainWidget::NoticeSuccess);
     } else QMessageBox::warning(this, tr("Rebase Failed"), QString::fromStdString(error));
 }
 
@@ -791,29 +802,45 @@ void GitWidget::onCommitClicked()
 
     GitCommitDialog diag(QString::fromStdString(authorName), QString::fromStdString(authorEmail),
                          ownId, qBranches, QString::fromStdString(currentBranch), this);
-    if (diag.exec() == QDialog::Accepted) {
-        QString msg = diag.getCommitMessage();
-        QString name = diag.getAuthorName();
-        QString email = diag.getAuthorEmail();
-        QString targetBranch = diag.getTargetBranch();
+    if (diag.exec() != QDialog::Accepted) return;
 
-        if (GitManager::commitChanges(localPath.toStdString(), msg.toStdString(),
-                                      name.toStdString(), email.toStdString(),
-                                      targetBranch.toStdString())) {
-            
-            // If the user selected a different branch than they were currently on, checkout that branch!
-            if (!targetBranch.isEmpty() && targetBranch.toStdString() != localCurrentBranch) {
-                GitManager::checkoutBranch(localPath.toStdString(), targetBranch.toStdString());
+    const std::string path = localPath.toStdString();
+    const std::string message = diag.getCommitMessage().toStdString();
+    const std::string name = diag.getAuthorName().toStdString();
+    const std::string email = diag.getAuthorEmail().toStdString();
+    const std::string targetBranch = diag.getTargetBranch().toStdString();
+    ui->mBtnCommit->setEnabled(false);
+
+    // The first commit of a project reads, hashes and stores every file: that can
+    // take minutes, so it runs in the background instead of freezing RetroShare.
+    QPointer<GitWidget> self(this);
+    MainWidget *mainWidget = mMainWidget;
+    mMainWidget->runWithProgress(tr("Committing local changes..."),
+        [path, message, name, email, targetBranch, localCurrentBranch](RetroGitProgress &progress, QString &failure) {
+            {
+                std::lock_guard<std::mutex> lock(progress.mutex);
+                progress.stage = "Adding the changed files";
             }
-
-            QMessageBox::information(this, tr("Commit Successful"), tr("Local changes committed successfully."));
-            refresh();
-            mMainWidget->updateDisplay();
-        } else {
-            QMessageBox::critical(this, tr("Commit Failed"), tr("Failed to commit local changes. Check file permissions or status."));
-        }
-    }
+            if (!GitManager::commitChanges(path, message, name, email, targetBranch)) {
+                failure = QObject::tr("Failed to commit local changes. Check file permissions or status.");
+                return false;
+            }
+            // Committed to another branch than the current one: switch the working folder to it.
+            if (!targetBranch.empty() && targetBranch != localCurrentBranch)
+                GitManager::checkoutBranch(path, targetBranch);
+            return true;
+        },
+        [self, mainWidget](bool ok, const QString &failure) {
+            if (ok)
+                mainWidget->showNotice(QObject::tr("Commit Successful"),
+                    QObject::tr("Local changes committed. Use Push / Publish to share them."), MainWidget::NoticeSuccess);
+            else if (!failure.isEmpty())
+                mainWidget->showNotice(QObject::tr("Commit Failed"), failure, MainWidget::NoticeError);
+            if (self) self->refresh();
+            mainWidget->updateDisplay();
+        });
 }
+
 
 void GitWidget::onPushClicked()
 {
@@ -851,8 +878,7 @@ void GitWidget::onPushClicked()
         return;
     }
     if (refUpdates.empty()) {
-        QMessageBox::information(this, tr("Nothing to Publish"),
-            tr("Add files and use Commit Changes to create your first commit before publishing."));
+        mMainWidget->showNotice(tr("Nothing to Publish"), tr("Add files and use Commit Changes to create your first commit before publishing."), MainWidget::NoticeInfo);
         return;
     }
     std::vector<std::string> publishedRefs;
@@ -869,7 +895,7 @@ void GitWidget::onPushClicked()
         else allAlreadyPublished = false;
     }
     if (allAlreadyPublished) {
-        QMessageBox::information(this, tr("Already Published"), tr("This commit history has already been published to GXS."));
+        mMainWidget->showNotice(tr("Already Published"), tr("This commit history has already been published to GXS."), MainWidget::NoticeInfo);
         return;
     }
     // Do not rewind published branches when pushing a different local branch.
@@ -945,8 +971,7 @@ void GitWidget::onSnapshotClicked()
     const std::string bareRepoPath = GitManager::getBareRepoPath(groupId.toStdString());
     std::map<std::string, std::string> refs;
     if (!GitManager::isValidRepository(bareRepoPath) || !GitManager::getPublishableRefs(bareRepoPath, refs) || refs.empty()) {
-        QMessageBox::information(this, tr("Nothing to Publish"),
-            tr("This computer has no published state of this repository yet. Use Push / Publish first."));
+        mMainWidget->showNotice(tr("Nothing to Publish"), tr("This computer has no published state of this repository yet. Use Push / Publish first."), MainWidget::NoticeInfo);
         return;
     }
     if (QMessageBox::question(this, tr("Publish Full Snapshot"),
@@ -1065,7 +1090,7 @@ void GitWidget::onCommitTableContextMenu(const QPoint &pos)
                                       tr("Are you sure you want to discard all local uncommitted changes? This action cannot be undone."),
                                       QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes) {
                 if (GitManager::discardLocalChanges(localPath.toStdString())) {
-                    QMessageBox::information(this, tr("Success"), tr("Local uncommitted changes discarded successfully."));
+                    mMainWidget->showNotice(tr("Changes Discarded"), tr("Local uncommitted changes discarded successfully."), MainWidget::NoticeSuccess);
                     refresh();
                     mMainWidget->updateDisplay();
                 } else {
@@ -1510,7 +1535,7 @@ void GitWidget::populateCommitLog(const std::vector<GitLocalChange> *workingChan
 
     ui->mBtnPush->setEnabled(isAdmin && pathExists && !mPushInProgress);
     ui->mBtnSnapshot->setVisible(isAdmin);
-    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress);
+    ui->mBtnSnapshot->setEnabled(isAdmin && !mPushInProgress && hasPublishedState(mGroupId));
     ui->mBtnPush->setToolTip(tr("Publish local commits to this repository."));
     ui->mBtnCommit->setEnabled(hasPath && pathExists && isAdmin && hasLocalChanges);
 }

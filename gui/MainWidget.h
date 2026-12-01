@@ -151,7 +151,14 @@ public:
     QString getLocalPath() const;
     QString getSelectedGroupId() const;
     /** Show a single non-modal notice (safe to call from event handlers). */
-    void showNotice(const QString &title, const QString &text);
+    enum NoticeKind { NoticeInfo, NoticeSuccess, NoticeError };
+    /** Non-blocking notification bar above the tabs (no popup). With pullGroupId
+     *  set, it offers "Pull Now" for that repository. Errors stay until dismissed. */
+    void showNotice(const QString &title, const QString &text, NoticeKind kind = NoticeInfo,
+                    const QString &pullGroupId = QString());
+    void hideNotice();
+    /** Hide the bar if it shows an error (e.g. after a later clone/pull succeeded). */
+    void clearErrorNotice();
     class GitWidget* getGitWidget() const { return mGitWidget; }
     class CodeWidget* getCodeWidget() const { return mCodeWidget; }
 
@@ -163,6 +170,7 @@ protected:
     virtual void changeEvent(QEvent *event) override;
 
 private slots:
+    void onNoticeActionClicked();
     void createGroup();
     void selectGroupSet(int index);
     void groupListCustomPopupMenu(QPoint point);
@@ -210,7 +218,9 @@ private:
     bool mPendingPullRequestRefresh = false;
     std::set<RsGxsGroupId> mPendingNewPostGroups;
     int mModalDepth = 0;
-    QPointer<QMessageBox> mNotice;
+    QTimer *mNoticeTimer = nullptr;
+    NoticeKind mNoticeKind = NoticeInfo;
+    QString mNoticePullGroupId;
 
     Ui::MainWidget *ui;
     

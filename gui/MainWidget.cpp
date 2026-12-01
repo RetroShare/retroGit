@@ -216,6 +216,13 @@ MainWidget::MainWidget(QWidget *parent, RetroGitNotify *notify):
     // Clear Right Pane and add modular sub-widgets
     ui->rightPaneTabWidget->clear();
     
+    mNoticeTimer = new QTimer(this);
+    mNoticeTimer->setSingleShot(true);
+    connect(mNoticeTimer, &QTimer::timeout, this, &MainWidget::hideNotice);
+    connect(ui->noticeCloseButton, &QToolButton::clicked, this, &MainWidget::hideNotice);
+    connect(ui->noticeActionButton, &QPushButton::clicked, this, &MainWidget::onNoticeActionClicked);
+    ui->noticeFrame->hide();
+
     mGitWidget = new GitWidget(this, ui->rightPaneTabWidget);
     mCodeWidget = new CodeWidget(this, ui->rightPaneTabWidget);
     mPushesWidget = new PushesWidget(this, ui->rightPaneTabWidget);
@@ -649,20 +656,53 @@ void MainWidget::processPendingEvents()
     for (const auto &groupId : newPosts) checkNewPostNotices(groupId);
 }
 
-void MainWidget::showNotice(const QString &title, const QString &text)
+void MainWidget::showNotice(const QString &title, const QString &text, NoticeKind kind, const QString &pullGroupId)
 {
-    // A single non-modal notice: events never stack modal dialogs.
-    if (!mNotice) {
-        mNotice = new QMessageBox(QMessageBox::Information, title, text, QMessageBox::Ok, this);
-        mNotice->setAttribute(Qt::WA_DeleteOnClose);
-        mNotice->setModal(false);
-        mNotice->setTextFormat(Qt::PlainText);
-    } else {
-        mNotice->setWindowTitle(title);
-        mNotice->setText(text);
-    }
-    mNotice->show();
-    mNotice->raise();
+    // A bar above the tabs instead of a popup: never interrupts, newer notices replace older ones.
+    static const char *styles[] = {
+        "QFrame#noticeFrame { background: #eaf2fb; border: 1px solid #a9c8ec; border-radius: 4px; }",
+        "QFrame#noticeFrame { background: #e9f7ef; border: 1px solid #a3d9b8; border-radius: 4px; }",
+        "QFrame#noticeFrame { background: #fdecea; border: 1px solid #f1b0a9; border-radius: 4px; }"
+    };
+    ui->noticeFrame->setStyleSheet(styles[kind]);
+    mNoticeKind = kind;
+    ui->noticeTextLabel->setText(QString("<b>%1</b>&nbsp;&nbsp;%2")
+                                     .arg(title.toHtmlEscaped(), text.toHtmlEscaped().replace("\n", "<br/>")));
+    mNoticePullGroupId = pullGroupId;
+    ui->noticeActionButton->setVisible(!pullGroupId.isEmpty());
+    ui->noticeFrame->show();
+
+    // Errors stay until dismissed; everything else goes away by itself.
+    if (kind == NoticeError) mNoticeTimer->stop();
+    else mNoticeTimer->start(20000);
+}
+
+void MainWidget::hideNotice()
+{
+    mNoticeTimer->stop();
+    mNoticePullGroupId.clear();
+    ui->noticeFrame->hide();
+}
+
+void MainWidget::clearErrorNotice()
+{
+    if (mNoticeKind == NoticeError && ui->noticeFrame->isVisible())
+        hideNotice();
+}
+
+
+void MainWidget::onNoticeActionClicked()
+{
+    const QString groupId = mNoticePullGroupId;
+    hideNotice();
+    if (groupId.isEmpty() || !mGitWidget) return;
+    if (mGitWidget->groupId() != groupId)
+        ui->treeWidget->activateId(groupId, false); // show that repository first
+    // Let the selection reach the Working Directory tab, then pull there.
+    QPointer<GitWidget> git(mGitWidget);
+    QTimer::singleShot(0, this, [git, groupId]() {
+        if (git && git->groupId() == groupId) git->pull();
+    });
 }
 
 void MainWidget::checkNewPostNotices(const RsGxsGroupId &groupId)
@@ -695,12 +735,13 @@ void MainWidget::checkNewPostNotices(const RsGxsGroupId &groupId)
         }
     }
     if (!prNotices.isEmpty()) {
-        showNotice(tr("Pull Requests Updated"), prNotices.join("\n"));
+        showNotice(tr("Pull Requests Updated"), prNotices.join("\n"), NoticeSuccess);
         return;
     }
     if (isAdmin || groups.empty()) return;
 
-    bool hasUndownloaded = true;
+    // Only for repositories cloned into a working folder: there is nothing to pull otherwise.
+    bool hasUndownloaded = false;
     const QString localPath = QDir::cleanPath(loadRepoLocalPath(QString::fromStdString(groupId.toStdString())).trimmed());
     if (!localPath.isEmpty() && QDir(localPath).exists() && GitManager::isValidRepository(localPath.toStdString())) {
         std::vector<RsGitUpdate> updates;
@@ -716,7 +757,8 @@ void MainWidget::checkNewPostNotices(const RsGxsGroupId &groupId)
     if (hasUndownloaded) {
         const QString repoName = QString::fromUtf8(groups[0].mGroupName.c_str());
         showNotice(tr("New Updates Available"),
-            tr("The repository '%1' has new commits published by the owner. Please pull/sync to update your local files.").arg(repoName));
+            tr("'%1' has new commits published by the owner.").arg(repoName),
+            NoticeInfo, QString::fromStdString(groupId.toStdString()));
     }
 }
 
@@ -1054,7 +1096,7 @@ void MainWidget::logPullAttempt(const QString &groupId, const QString &repoName,
         std::string error;
         if (GitManager::pullRepository(localPath.toStdString(), cached, &error)) {
             refreshCurrentRepo();
-            QMessageBox::information(this, tr("Working Folder Updated"), tr("The current branch is up to date with the locally stored repository."));
+            showNotice(tr("Working Folder Updated"), tr("The current branch is up to date with the locally stored repository."), NoticeSuccess);
         } else QMessageBox::warning(this, tr("Working Folder Not Updated"), QString::fromStdString(error));
         return;
     }
@@ -1175,7 +1217,7 @@ void MainWidget::publishPackFile(const QString &groupId, const QString &packPath
         QFile::remove(packPath);
         uint32_t token;
         if (rsGit && rsGit->publishGitUpdate(token, update))
-            QMessageBox::information(this, tr("Push Successful"), tr("Local commits published to GXS network!"));
+            showNotice(tr("Push Successful"), tr("Local commits published to GXS network!"), NoticeSuccess);
         else
             QMessageBox::critical(this, tr("Push Failed"), tr("The repository update could not be queued for publication."));
         return;
@@ -1185,7 +1227,7 @@ void MainWidget::publishPackFile(const QString &groupId, const QString &packPath
     update.mFiles.push_back(attachment);
     uint32_t token;
     if (rsGit && rsGit->publishGitUpdate(token, update))
-        QMessageBox::information(this, tr("Push Queued"), tr("Repository update queued for publication."));
+        showNotice(tr("Push Queued"), tr("Repository update queued for publication."), NoticeInfo);
     (void)groupId;
 }
 
@@ -1259,7 +1301,7 @@ void MainWidget::hashAndPublishPackfile(const QString &groupId, const std::strin
     update.mFiles.push_back(attachment);
     uint32_t token;
     if (rsGit && rsGit->publishGitUpdate(token, update))
-        QMessageBox::information(this, tr("Push Queued"), tr("Repository update queued for publication."));
+        showNotice(tr("Push Queued"), tr("Repository update queued for publication."), NoticeInfo);
 }
 
 bool MainWidget::publishPullRequestWithPack(RsGitPullRequest &pr, const std::string &pack)

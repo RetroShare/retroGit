@@ -56,6 +56,10 @@
        <property name="text">
         <string>Initialize Repository</string>
        </property>
+       <property name="icon">
+        <iconset resource="RetroGit_images.qrc">
+         <normaloff>:/images/file-directory-fill-24_.png</normaloff>:/images/file-directory-fill-24_.png</iconset>
+       </property>
       </widget>
      </item>
      <item>
