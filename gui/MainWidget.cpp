@@ -258,7 +258,8 @@ MainWidget::MainWidget(QWidget *parent, RetroGitNotify *notify):
 
     // Create F5 shortcut for silent repository refresh
     QShortcut *refreshShortcut = new QShortcut(QKeySequence(Qt::Key_F5), this);
-    connect(refreshShortcut, SIGNAL(activated()), this, SLOT(refreshCurrentRepo()));
+    // refreshCurrentRepo() is a normal method, not a slot: SLOT() would silently not connect.
+    connect(refreshShortcut, &QShortcut::activated, this, &MainWidget::refreshCurrentRepo);
 
     // Commit Details panel (left pane, below the repository list): defined in MainWidget.ui
     mCommitDetailsWidget = ui->commitDetailsWidget;
@@ -814,7 +815,8 @@ void MainWidget::groupListCustomPopupMenu(QPoint /*point*/)
         }
         if (unreadCount > 0) {
             contextMnu.addSeparator();
-            action = contextMnu.addAction(QIcon(), tr("Mark Repository as Read"), this, SLOT(markRepositoryAsRead()));
+            // markRepositoryAsRead() is a normal method, not a slot: SLOT() would silently not connect.
+            action = contextMnu.addAction(tr("Mark Repository as Read"), this, &MainWidget::markRepositoryAsRead);
             action->setEnabled(true);
         }
     }
