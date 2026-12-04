@@ -75,3 +75,6 @@ temp/obj/moc_CommitHistoryWidget.o
 temp/obj/qrc_RetroGit_images.o
 temp/qrc/qrc_RetroGit_images.cpp
 temp/ui/ui_CommitHistoryWidget.h
+
+# Generated from retrogit_version.h.in
+retrogit_version.h
